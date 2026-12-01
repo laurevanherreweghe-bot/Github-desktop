@@ -20,27 +20,32 @@ protein_annotation <- read_csv("protein_annotation.csv")
 ```
 
 ```{r}
-# Controleer dimensies en unieke ID's
+# Check dimensions and unique ID's
 dim(sample_metadata)
 dim(proteins_npx_raw)
 dim(protein_annotation)
 sum(is.na(sample_metadata$sample_kit_id))
 sum(is.na(proteins_npx_raw$sample_kit_id))
 ```
+--> The datasets contained 867 samples. The proteins_npx_raw dataset contained expression measurements for 1481 proteins (+ 1 identification column (=sample_kit_id)), all of which were included in the annotation dataset. The metadata dataset contained 76 variabeles. 
+
 ```{r}
-# Bevestig dat de stalen in dezelfde volgorde staan en toon aan dat er maar 96 personen zijn
+# Confirm that samples are in the same order and verify the number of unique participants
 identical(proteins_npx_raw$sample_kit_id,sample_metadata$sample_kit_id)
 n_distinct(sample_metadata$subject.subjectGuid)
 ```
+--> The samples are in the same order in both datasets. The 867 different samples come from 96 different particpants, multiple samples were collected from the same individuals. 
 
-2. Variabeletypes bepalen
+
+2. Determine variable types
 
 ```{r}
-#variabeletypes bepalen van 
+#Determine variable types
 table(sapply(sample_metadata, class))
 table(sapply(proteins_npx_raw, class))
 sapply(sample_metadata, class)
 ```
+--> The metadata dataset contained 16 categorical variabels (e.g. sex, age group, CMV status) and 60 continuous variables (e.g. age, BMI)
 
 3. missing values
 missing values in metadata:
@@ -49,6 +54,7 @@ missing values in metadata:
 sum(is.na(sample_metadata))
 mean(is.na(sample_metadata))*100
 ```
+--> A total of 8709 values were missing in the sample_metadata, which corresponds to 13.2% of all entries in the dataset.
 
 ```{r}
 missing_meta <- sample_metadata %>%
@@ -59,6 +65,8 @@ missing_meta <- sample_metadata %>%
 
 print(missing_meta, n = 60)
 ```
+--> missing values were not evenly distributed across variables. The overall missingness was largely driven by a small number of variables, with 10 variables containing more than 80% missing values. Since these variables are not relevant for our research questions, no specific action was taken. 
+
 ```{r}
 missing_meta %>%
   filter(Missing_Percentage > 0) %>%
@@ -73,12 +81,13 @@ missing_meta %>%
   theme_minimal()
 ```
 
-missing values in Proteomics (ruwe data)
+missing values in Proteomics (raw data)
 ```{r}
 #globale missingness
 sum(is.na(proteins_npx_raw))
 mean(is.na(proteins_npx_raw))*100
 ```
+--> A total of 10486 values were missing in the proteins_npx_rax, which corresponds to 0.82% of all entries in the dataset.
 
 ```{r}
 missing_prot_raw <- proteins_npx_raw %>%
@@ -100,16 +109,18 @@ missing_prot_raw %>%
   theme_minimal()
 ```
 
-4. duplicate assays verwijderen
+--> The missing values are concentrated in a small number of proteins. Nine proteins showed a missingness of 82%. Insepction revealed that these proteins represented the same protein under different names (e.g. CD97/ADGRE5). Therefore, a high level of missingness was attributed to duplicated protein entries, which wil be resolved by merging the corresponding proteins.
+
+4. Removal of duplicate assays
 
 ```{r}
-# 1. Vind de 9 paren van hernoemde eiwitten
+# 1. Identify the 9 pairs of renamed proteins
 pairs_df <- protein_annotation %>%
   filter(!is.na(same_assay_as)) %>%
   arrange(n_missing) %>%
   distinct(olink_id, .keep_all = TRUE)
 
-# 2. Voeg de ontbrekende waarden samen (coalesce) en verwijder de 9 oude kolommen
+# 2. Merge missing values (coalesce), and remove the 9 duplicate columns
 proteins_npx_clean <- proteins_npx_raw
 
 for (i in seq_len(nrow(pairs_df))) {
@@ -120,7 +131,7 @@ for (i in seq_len(nrow(pairs_df))) {
   proteins_npx_clean[[old_col]] <- NULL
 }
 
-# 3. Werk ook protein_annotation bij (1472 unieke eiwitten)
+# 3. Updata protein_annotation (1472 unique proteins)
 protein_annotation_clean <- protein_annotation %>%
   filter(!protein %in% pairs_df$same_assay_as) %>%
   mutate(
@@ -131,14 +142,17 @@ protein_annotation_clean <- protein_annotation %>%
 
 
 ```{r}
-# Controleer of de 9 samengevoegde eiwitten geen missings meer hebben
+# check whether the 9 merged proteins no longer contain missing values
 colSums(is.na(proteins_npx_clean[pairs_df$protein]))
 ```
+
 ```{r}
-# Globale missingness na samenvoegen
+# Globale missingness after merging
 sum(is.na(proteins_npx_clean))
 mean(is.na(proteins_npx_clean)) * 100
 ```
+--> After merging duplicate proteins, the overall amount of missing data was reassessed. There are still 2683 values missing, which corresponds to 0.21% of all entries in the dataset. 
+
 ```{r}
 missing_prot_raw1 <- proteins_npx_clean %>%
   summarise(across(everything(), ~sum(is.na(.)))) %>%
@@ -148,20 +162,20 @@ missing_prot_raw1 <- proteins_npx_clean %>%
 
 print(missing_prot_raw1, n = 40)
 ```
+--> Following the removal of duplicate assay entries, the overall missingness was reduced to 0.21%. The remaining missing values were distributed across 21 different proteins. The highest level of missingness observed for any individual protein was 16.6%.
 
 
-5. proteins onder LOD
+5. proteins below LOD
 ```{r}
 summary(protein_annotation_clean$pct_below_lod)
 hist(protein_annotation_clean$pct_below_lod, breaks = 50, main = "Distribution of % below LOD", xlab = "% below LOD")
 table(protein_annotation_clean$pct_below_lod > 50)
 ```
---> 150 EW hebben meer dan 50% van hun metingen onder LOD
---> Proteins with more than 50% of values below the LOD were excluded because the majority of observations could not be quantified with sufficient confidence
-Na het verwijderen van de 150 eiwitten met >50% metingen onder de LOD blijft nog 0,21% van de datapunten ontbrekend (NA); dit wordt vrijwel volledig verklaard door 13 eiwitten die in één specifieke Olink-batch (20201752 of Q-04064) niet gemeten zijn, maar in de overige batches wel betrouwbaar gekwantificeerd werden.
+--> Inspection of the LOD distribution showed that 150 proteins had more than 50% of their measurements below the limit of detection. These proteins were excluded from further analyses, because the majority of observations could not be quantified with sufficient confidence. 
+
 
 ```{r}
-# Verwijder eiwitten met >50% metingen onder LOD
+# Remove proteins with >50% measurements below the LOD
 proteins_keep <- protein_annotation_clean$protein[
   protein_annotation_clean$pct_below_lod <= 50
 ]
@@ -171,19 +185,40 @@ proteins_npx_filtered <- proteins_npx_clean %>%
 ```
 
 ```{r}
-# Controleer nieuw aantal kolommen (1 sample_kit_id + 1322 eiwitten = 1323)
-ncol(proteins_npx_filtered)
+#update protein_annotation_clean
+protein_annotation_filtered <- protein_annotation_clean %>%
+  filter(protein %in% proteins_keep)
 ```
+
 ```{r}
-# Globale missingness na samenvoegen
+# Check the new nuber of columns in protein_npx_filtered (1 sample_kit_id + 1322 eiwitten = 1323)
+ncol(proteins_npx_filtered)
+
+# Check the new nuber of columns in protein_annotation_filtered
+nrow(protein_annotation_filtered)
+```
+
+```{r}
+# Globale missingness after filtering
 sum(is.na(proteins_npx_filtered))
 mean(is.na(proteins_npx_filtered)) * 100
 ```
-
-6. onmogelijke metadata
+--> Following the removal of duplicate assay entries and proteins with more than 50% of measurements below the LOD, the overall amount of missing data was reassessed. The remaining missingness was 0.21%.
 
 ```{r}
-#screening van de metadata
+missing_prot_raw1 <- proteins_npx_filtered %>%
+  summarise(across(everything(), ~sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "missing_values") %>%
+  mutate(Missing_Percentage = (missing_values / nrow(proteins_npx_filtered)) * 100) %>%
+  arrange(desc(Missing_Percentage))
+
+print(missing_prot_raw1, n = 25)
+```
+
+
+6. impossible values in metadata
+```{r}
+#screening of metadata
 numeric_vars <- sample_metadata %>%
   select(where(is.numeric))
 
@@ -196,19 +231,19 @@ summary_stats <- data.frame(
 
 summary_stats
 ```
+
 ```{r}
-# Zoek negatieve waarden en nullen
+# Search for negative values and zeros
 negative_counts <- sapply(numeric_vars, function(x) sum(x < 0, na.rm = TRUE))
 negative_counts[negative_counts > 0]
 
 zero_counts <- sapply(numeric_vars, function(x) sum(x == 0, na.rm = TRUE))
 zero_counts[zero_counts > 0]
 ```
---> geen neg waarden want named integer (0)
---> de waardes van bmi en weight kunnen niet 0 zijn = onmogelijke waarden
+--> No negative values were identified in the metadata. However, several zero values were detected, including observations where BMI and body weight were equal to 0. As these values are biologically impossible, they were replaced with missing values
 
 ```{r}
-# Maak een opgeschoonde metadata-tabel en vervang 0 door NA bij gewicht en BMI
+# Replace 0 with NA for weight and BMI
 sample_metadata_clean <- sample_metadata %>%
   mutate(
     am.weight = na_if(am.weight, 0),
@@ -217,7 +252,7 @@ sample_metadata_clean <- sample_metadata %>%
 ```
 
 ```{r}
-# Controleer of de nullen vervangen zijn
+# Check replacement of impossible values
 summary(sample_metadata_clean$am.weight)
 summary(sample_metadata_clean$am.bmi)
 ```
@@ -225,13 +260,13 @@ summary(sample_metadata_clean$am.bmi)
 7. Outliers
 
 ```{r}
-# Boxplot leeftijd (opgeschoonde metadata)
+# Boxplot age (cleaned metadata)
 boxplot(sample_metadata_clean$sample.subjectAgeAtDraw, main = "Age at Draw", ylab = "Age (years)")
 
-# Boxplot CXCL13 (gefilterde proteomics)
+# Boxplot CXCL13 (filtered proteomics)
 boxplot(proteins_npx_filtered$CXCL13, main = "CXCL13", ylab = "NPX")
 
-# Tijdelijke koppeling voor boxplot per CMV-groep
+# temporary merge for boxplot by CMV-groep
 temp_cxcl13 <- inner_join(
   sample_metadata_clean %>% select(sample_kit_id, cmv_status),
   proteins_npx_filtered %>% select(sample_kit_id, CXCL13),
@@ -241,21 +276,21 @@ temp_cxcl13 <- inner_join(
 boxplot(CXCL13 ~ cmv_status, data = temp_cxcl13, main = "CXCL13 by CMV Status", ylab = "NPX")
 length(boxplot.stats(temp_cxcl13$CXCL13)$out)
 ```
---> 31 outliers (waarden van CXCL13 die door boxplotregel (1.5 x IQR) als outlier worden beshouwd)
---> voorlopig nog niet verwijderen
 --> Boxplot analysis identified 31 potential CXCL13 outliers according to the 1.5×IQR criterion. These observations were retained, as extreme CXCL13 values may reflect genuine biological variation rather than technical artefacts.
 
-8. batch effect analyse (PCA voor correctie)
+
+8. batch effect analysis (PCA before batch correction)
 
 ```{r}
-# Lijn metadata en gefilterde eiwitdata exact op elkaar uit (ook nodig in stap 9)
+# alligne metadata and filtered proteind data
 meta_aligned <- sample_metadata_clean %>%
   filter(sample_kit_id %in% proteins_npx_filtered$sample_kit_id) %>%
   arrange(match(sample_kit_id, proteins_npx_filtered$sample_kit_id))
 
-# PCA op alle 867 stalen
-# De 0,21% ontbrekende waarden worden enkel voor de PCA ingevuld met de mediaan
-# van het eiwit (complete.cases zou 267 stalen en twee volledige batches weglaten)
+
+# PCA on all 867 samples
+# the remaining 0,21% missing values are imputed using protein-specific median. 
+# Using complete.cases() would remove 267 samples and 2 entire batches
 protein_matrix_imp <- proteins_npx_filtered %>%
   select(-sample_kit_id) %>%
   mutate(across(everything(), ~ replace_na(.x, median(.x, na.rm = TRUE))))
@@ -264,7 +299,7 @@ pca_all <- prcomp(protein_matrix_imp, center = TRUE, scale. = TRUE)
 ```
 
 ```{r}
-# PCA-plots gekleurd volgens batch, CMV-status, leeftijdsgroep en geslacht
+# PCA plots coloured by batch, CMV status, age group and sex
 kleur_vars <- c("Olink Batch" = "olink_batch_id",
                 "CMV Status"  = "cmv_status",
                 "Age Group"   = "subject.ageGroup",
@@ -281,10 +316,10 @@ for (titel in names(kleur_vars)) {
 ```
 
 ```{r}
-# Verklaarde variantie per hoofdcomponent
+# explained variance for the first principal components
 summary(pca_all)$importance[, 1:5]
 
-# Functie: per PC het % verklaarde variantie + R² van elke metadatavariabele
+# function: % variance explained and R² of metadata variables for each PC
 pc_r2 <- function(pca, meta, n_pc = 3) {
   vars <- c(Batch = "olink_batch_id", Plate = "olink_plate_id", AgeGroup = "subject.ageGroup",
             Sex = "subject.biologicalSex", CMV = "cmv_status", Subject = "subject.subjectGuid")
@@ -297,52 +332,54 @@ pc_r2 <- function(pca, meta, n_pc = 3) {
 
 pc_r2(pca_all, meta_aligned)
 
-# Verstrengeling batch en leeftijd
+# relationship between batch and age group
 table(meta_aligned$olink_batch_id, meta_aligned$subject.ageGroup)
 ```
 
---> PC1 en PC2 verklaren 25,5% en 9,1% van de variantie. Olink-batch verklaart 67% van PC1 en 71% van PC2, leeftijdsgroep slechts 1% en 12%; geslacht en CMV-status < 1%. Plate verklaart nagenoeg hetzelfde als batch (plates zijn genest in batches).
---> De stalen groeperen dus vooral volgens technische batch, niet volgens biologie: er is een sterk batch-effect.
---> Batch en leeftijd zijn deels verstrengeld (batch 20201752: 119 jonge vs 37 oudere stalen), dus bij batchcorrectie moet leeftijd beschermd worden.
+--> PC1 and PC2 explaine 25.5% en 9.1% of the total variance. Olink batch explained 67% of the variation in PC1 and 71% in PC2, whereas age group explained only 1% and 12%, respectively. Sex and CMV status each explained less than 1% of the variance. Plate effects closely mirrored batch effects, which was expected because plates were nested within batches.
+So samples clusterd primarily according to technical batch rather than biological characteristics (= strong batch effect)
+--> Examination of the batch composition further revealed partial confounding between batch and age group. For example, batch 20201752 contained 119 young adult samples but only 37 older adult samples. Consequently, batch correction was required, but age group needed to be protected during the correction procedure to avoid removing genuine age-related biological variation.
 
-9. batchcorrectie 
 
-Om technische variatie tussen de Olink-batches te corrigeren zonder echte biologische signalen (`subject.ageGroup`, `cmv_status`, `subject.biologicalSex`) weg te nemen, gebruiken we `removeBatchEffect()` uit het `limma`-pakket. Deze methode werkt direct op log2-geschaalde NPX-waarden en kan omgaan met de resterende 0,21% niet-geïmputeerde ontbrekende waarden.
+9. batch correction 
+
+to correct for technical variation between Olink batches while preserving genuine biological signals related to age group (subject.ageGroup), CMV status (cmv_status), and sex (subject.biologicalSex), batch correction was performed using the removeBatchEffect() function from the limma package.
+This method operates directly on the log2-scaled NPX values and can accommodate the remaining 0.21% missing values without requiring prior imputation.
 
 ```{r}
-# Laad limma
+# load limma
 library(limma)
 ```
 
 ```{r}
-# 1. Zet gefilterde eiwitdata om naar een matrix (eiwitten als rijen, samples als kolommen voor limma)
+# 1. convert filtered protein data to a matrix (proteins as row, samples as columns for limma)
 expr_mat <- proteins_npx_filtered %>%
   select(-sample_kit_id) %>%
   as.matrix() %>%
   t()
 
-# 2. Definieer het biologische design zodat deze effecten behouden blijven tijdens correctie
+# 2. define the biological design matrix
 design_bio <- model.matrix(
   ~ subject.ageGroup + cmv_status + subject.biologicalSex,
   data = meta_aligned
 )
 
-# 3. Voer batchcorrectie uit op olink_batch_id
+# 3. correct for Olink batch effects
 expr_mat_corrected <- removeBatchEffect(
   expr_mat,
   batch = meta_aligned$olink_batch_id,
   design = design_bio
 )
 
-# 4. Zet de gecorrigeerde matrix terug naar een dataframe (samples als rijen, eiwitten als kolommen)
+# 4. Convert the corrected matrix back to a dataframe 
 proteins_npx_corrected <- as.data.frame(t(expr_mat_corrected)) %>%
   mutate(sample_kit_id = proteins_npx_filtered$sample_kit_id, .before = 1)
 ```
---> Waarschuwing "Partial NA coefficients for 13 probe(s)": 13 eiwitten ontbreken volledig in één batch, waardoor het batch-effect voor die batch niet geschat kan worden. Voor deze eiwitten is de correctie dus onvolledig. Part 2 en 3 gebruiken de ongecorrigeerde data met batch als covariaat, dus daar speelt dit niet.
+--> Warning "Partial NA coefficients for 13 probe(s)": 13 proteins were completely absent in at least 1 batch, preventing removeBatchEffect() from estimating the corresponding batch effect for that batch. Consequently, batch correction for these proteins may be incomplete. However, this limitation only affects the batch-corrected dataset used for exploratory analyses. In the subsequent association analyses (part 2 and 3), the uncorrected data were used while including batch as a covariate in the statistical models, therby accounting for batch effects without relying on the corrected protein values.
 
 ```{r}
-# Controleer het resultaat van de batchcorrectie via PCA op alle 867 stalen
-# (mediaan-imputatie enkel voor de PCA, net zoals in stap 8)
+# Chech the effect of batch correction using PCA on all 867 samples
+# (median imputation only for PCA, as in step 8)
 pca_after <- proteins_npx_corrected %>%
   select(-sample_kit_id) %>%
   mutate(across(everything(), ~ replace_na(.x, median(.x, na.rm = TRUE)))) %>%
@@ -350,7 +387,7 @@ pca_after <- proteins_npx_corrected %>%
 ```
 
 ```{r}
-# Vergelijk PCA na batchcorrectie naast elkaar (Batch vs. Age Group)
+# compare PCA after batch correction side-by-side (Batch vs. Age group) 
 par(mfrow = c(1, 2))
 
 for (v in c("olink_batch_id", "subject.ageGroup")) {
@@ -364,11 +401,12 @@ for (v in c("olink_batch_id", "subject.ageGroup")) {
 
 par(mfrow = c(1, 1))
 ```
+
 ```{r}
-# Figuur 1: PCA vóór (boven) en na (onder) batchcorrectie, gekleurd volgens batch en leeftijdsgroep
+# Figure 1: PCA before and after batch correction, coloured by batch and age group
 par(mfrow = c(2, 2))
 
-pca_lijst <- list("voor batchcorrectie" = pca_all, "na batchcorrectie" = pca_after)
+pca_lijst <- list("before batch correction" = pca_all, "after batch correction" = pca_after)
 
 for (moment in names(pca_lijst)) {
   p <- pca_lijst[[moment]]
@@ -386,40 +424,39 @@ par(mfrow = c(1, 1))
 ```
 
 ```{r}
-# Verklaarde variantie en R² van de metadata na correctie
+# explained variance and metadata R² values after correction 
 summary(pca_after)$importance[, 1:5]
 pc_r2(pca_after, meta_aligned)
 ```
---> Na correctie verklaart batch nog maar 0–2% van de eerste drie PC's (vóór correctie 67% van PC1 en 71% van PC2). De correctie verwijdert dus het technische effect.
---> Leeftijdsgroep verklaart nu 31% van PC2 (vóór correctie 12%): het leeftijdssignaal wordt zichtbaar.
---> De persoon (subject-ID) verklaart 45–81% van de eerste PC's: stalen van dezelfde persoon lijken sterk op elkaar. Dat bevestigt dat herhaalde metingen in Part 2 en 3 in rekening gebracht moeten worden.
---> De gecorrigeerde data dient enkel voor visualisatie. Omdat leeftijdsgroep in het design van de correctie zit, gebruiken we deze dataset niet om leeftijdsgroep te voorspellen in Part 4 (anders lekt label-informatie in de features).
+--> After batch correction, batch explained only 0-2% of the variance in the first three principal components, compared with 67% of PC1 and 71% of PC2 before correction. This indicates that the technical batch effect was successfully removed.
+--> Age group explained 31% of the variance in PC2 after correction, compared with 12% before correction, indicating that the age-related signal became more apparent after removal of technical variation.
+--> subject identity explained 45-81% of the variance in the first principal components. This indicates that samples originating from the same individual are highly similar to each other. These results confirm that repeated measurements should be taken into account in Parts 2 and 3 of the analysis
+--> The batch-corrected dataset was used for visualization purposes only. Because age group was included in the batch-correction design matrix, this dataset was not used to predict age group in Part 4, as this would introduce label information into the features and lead to information leakage.
 
-10. definitieve dataset
-In deze laatste stap voegen we de opgeschoonde metadata (`sample_metadata_clean`) samen met de gefilterde eiwitdata. We bewaren zowel de ongecorrigeerde (gefilterde) dataset als de batch-gecorrigeerde dataset, omdat statistische regressiemodellen idealiter `olink_batch_id` als covariaat opnemen op de ongecorrigeerde waarden, terwijl PCA en machine learning de batch-gecorrigeerde dataset gebruiken.
+10. final dataset
+In this final step, the cleaned metadata (sample_metadata_clean) were merged with the filtered proteomics data. Both the uncorrected and batch-corrected proteomics datasets were retained. The uncorrected dataset is used for staticstical modelling, where olink_batch_id can be included as a covariate to account for technical variation directly within the model. The batch-corrected dataset is used for visualization and exploratory analyses, such as PCA. 
 
 ```{r}
-# 1. Merge opgeschoonde metadata met ongecorrigeerde (gefilterde) eiwitten
+# 1. Merge cleaned metadata with uncorrected  (filtered) proteins
 final_data_uncorrected <- inner_join(
   sample_metadata_clean,
   proteins_npx_filtered,
   by = "sample_kit_id"
 )
 
-# 2. Merge opgeschoonde metadata met batch-gecorrigeerde eiwitten
+# 2. Merge cleaned metadata with batch-corrected proteins
 final_data_batch_corrected <- inner_join(
   sample_metadata_clean,
   proteins_npx_corrected,
   by = "sample_kit_id"
 )
 
-# 3. Werk de definitieve eiwit-annotatietabel bij (1322 overgebleven eiwitten)
-protein_annotation_final <- protein_annotation_clean %>%
-  filter(pct_below_lod <= 50)
+# 3. final protein annotation table (1322 retained proteins)
+protein_annotation_final <- protein_annotation_filtered
 ```
 
 ```{r}
-# 4. Eindcontrole op aantallen rijen, kolommen en kritieke variabelen
+# 4. final check of dataset dimensions and key variables
 cat("Dimensies ongecorrigeerde dataset:", dim(final_data_uncorrected), "\n")
 cat("Dimensies batch-gecorrigeerde dataset:", dim(final_data_batch_corrected), "\n")
 cat("Aantal unieke samples:", n_distinct(final_data_batch_corrected$sample_kit_id), "\n")
@@ -428,8 +465,10 @@ cat("Missings in CXCL13:", sum(is.na(final_data_batch_corrected$CXCL13)), "\n")
 cat("Missings in ageGroup:", sum(is.na(final_data_batch_corrected$subject.ageGroup)), "\n")
 cat("Missings in cmv_status:", sum(is.na(final_data_batch_corrected$cmv_status)), "\n")
 ```
+--> As a final quality-control step, the dimensions of the final datasets and the completeness of key variables were verified. The number of samples, retained proteins, and missing values in important variables such as CXCL13, age group, and CMV status were checked to ensure that the preprocessing workflow had been applied correctly and that the resulting datasets were suitable for downstream analyses. 
+
 ```{r}
-# 5. Exporteer de definitieve bestanden voor Part 2 en Part 3
+# 5. Export the final datasets for Part 2 and Part 3
 write_csv(final_data_uncorrected, "final_data_uncorrected.csv")
 write_csv(final_data_batch_corrected, "final_data_batch_corrected.csv")
 write_csv(protein_annotation_final, "protein_annotation_final.csv")
