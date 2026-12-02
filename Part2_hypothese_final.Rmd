@@ -8,3 +8,160 @@ date: "2026-11-26"
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
+# PART 2: eigen hypothese
+
+**Onderzoeksvraag:**  
+Does CMV status influence the change in CXCL13 plasma protein levels between Day 0 and Day 7 (Flu Year 1), independently of age group, sex and batch?
+
+**Hypothese:**
+* **H0:** The change in CXCL13 ($\Delta\text{CXCL13} = \text{Day 7} - \text{Day 0}$) is not associated with CMV status after adjustment ($\beta_{\text{CMV}} = 0$).
+* **H1:** The change in CXCL13 ($\Delta\text{CXCL13} = \text{Day 7} - \text{Day 0}$) differs according to CMV status after adjustment ($\beta_{\text{CMV}} \neq 0$).
+
+**Variabelen:**
+* **Outcome (afhankelijke variabele):** `delta_CXCL13` (continue verandering in NPX-waarde op $\log_2$-schaal tussen Day 0 en Day 7).
+* **Hoofdpredictor:** `cmv_status` (binair categorisch: CMV-negatief vs. CMV-positief).
+* **Covariaten (confounders):** `subject.ageGroup` (Young Adult vs. Older Adult), `subject.biologicalSex` (Female vs. Male) en de gecombineerde Olink-batch van beide tijdstippen (`batch_pair`).
+
+
+1. Extra packages en variabelen voorbereiden
+We gebruiken de ongecorrigeerde dataset (`final_data_uncorrected`) zodat we de Olink-batch rechtstreeks als covariaat in het regressiemodel kunnen opnemen. Omdat de volledige dataset herhaalde metingen per persoon bevat (867 stalen van 96 unieke individuen), zou een standaard lineair model op alle rijen de onafhankelijkheidsassumptie schenden (pseudoreplicatie). Daarom selecteren we twee vaste tijdstippen met maximale steekproefomvang — **Flu Year 1 Day 0** ($n = 92$) en **Flu Year 1 Day 7** ($n = 92$; 4 van de 96 deelnemers hadden geen staal op deze tijdstippen) — en berekenen we per individu het verschil (`delta_CXCL13 = CXCL13_day7 - CXCL13_day0`). Hierdoor heeft elke rij één onafhankelijk individu ($n = 92$). Omdat veel deelnemers op beide tijdstippen in dezelfde Olink-batch werden gemeten (wat tot collineariteit tussen aparte batch-kolommen zou leiden), combineren we beide batches tot één factor `batch_pair`.
+
+```{r}
+library(car)       # Voor VIF (multicollineariteit)
+library(emmeans)   # Voor adjusted effect plot
+
+# Filter op de 2 gekozen tijdstippen (Flu Year 1 Day 0 en Day 7) en bereken delta_CXCL13 per persoon
+cxcl13_two_timepoints <- final_data_uncorrected %>%
+  filter(sample.visitName %in% c("Flu Year 1 Day 0", "Flu Year 1 Day 7")) %>%
+  select(
+    subject.subjectGuid,
+    sample.visitName,
+    cmv_status,
+    subject.ageGroup,
+    subject.biologicalSex,
+    olink_batch_id,
+    CXCL13
+  ) %>%
+  pivot_wider(
+    names_from = sample.visitName,
+    values_from = c(CXCL13, olink_batch_id)
+  ) %>%
+  rename(
+    CXCL13_day0 = `CXCL13_Flu Year 1 Day 0`,
+    CXCL13_day7 = `CXCL13_Flu Year 1 Day 7`,
+    batch_day0  = `olink_batch_id_Flu Year 1 Day 0`,
+    batch_day7  = `olink_batch_id_Flu Year 1 Day 7`
+  ) %>%
+  filter(!is.na(CXCL13_day0), !is.na(CXCL13_day7)) %>%
+  mutate(
+    cmv_status            = factor(cmv_status, levels = c("Negative", "Positive")),
+    subject.ageGroup      = factor(subject.ageGroup, levels = c("Young Adult", "Older Adult")),
+    subject.biologicalSex = factor(subject.biologicalSex, levels = c("Female", "Male")),
+    batch_pair            = interaction(batch_day0, batch_day7, drop = TRUE),
+    delta_CXCL13          = CXCL13_day7 - CXCL13_day0
+  )
+
+# Controle van de steekproefverdeling per groep, batch-combinaties en delta_CXCL13
+nrow(cxcl13_two_timepoints)
+table(cxcl13_two_timepoints$cmv_status, cxcl13_two_timepoints$subject.ageGroup)
+table(cxcl13_two_timepoints$batch_pair)
+summary(cxcl13_two_timepoints$delta_CXCL13)
+```
+
+
+2. Model en assumptiechecks
+We fitten een meervoudig lineair regressiemodel (`lm`) met `delta_CXCL13` als continue uitkomstvariabele, `cmv_status` als hoofdpredictor en `subject.ageGroup`, `subject.biologicalSex` en `batch_pair` als covariaten.
+
+* **Formule:** $\Delta\text{CXCL13}_i = \beta_0 + \beta_1(\text{CMV}^+_i) + \beta_2(\text{Older}_i) + \beta_3(\text{Male}_i) + \text{BatchPair}_i + \varepsilon_i$
+* **Assumpties:** We controleren lineariteit en homoscedasticiteit (*Residuals vs Fitted* en *Scale-Location*), normaliteit van de residuen (*Normal Q-Q plot*), invloedrijke observaties (*Residuals vs Leverage*) en multicollineariteit (`vif()`).
+
+```{r}
+# Fit meervoudig lineair regressiemodel
+model_cxcl13 <- lm(
+  delta_CXCL13 ~ cmv_status + subject.ageGroup + subject.biologicalSex + batch_pair,
+  data = cxcl13_two_timepoints
+)
+
+summary(model_cxcl13)
+
+# Diagnostische plots voor de modelassumpties
+par(mfrow = c(2, 2))
+plot(model_cxcl13)
+par(mfrow = c(1, 1))
+
+# Controle op multicollineariteit (VIF)
+vif(model_cxcl13)
+```
+
+* **Effect van CMV:** `cmv_statusPositive` heeft geen statistisch significant effect op de verandering in CXCL13 tussen Day 0 en Day 7 ($\beta = 0.070$, $SE = 0.140$, $p = 0.616$).
+* **Confounders & batch:** Ook leeftijdsgroep ($\beta = -0.024$, $p = 0.871$) en biologisch geslacht ($\beta = 0.153$, $p = 0.281$) tonen geen significant effect op $\Delta\text{CXCL13}$; enkel één specifieke batch-combinatie (`20212223.20212223`) wijkt licht af ($p = 0.035$).
+* **Model fit:** Het model verklaart 10,68% van de variatie in $\Delta\text{CXCL13}$ ($R^2 = 0.1068$, Adjusted $R^2 = -0.0035$, $F(10, 81) = 0.969$, $p = 0.477$).
+* **Lineariteit & homoscedasticiteit:** De *Residuals vs Fitted*- en *Scale-Location*-plots tonen een vrijwel vlakke rode lijn zonder duidelijke trechtervorm, wat bevestigt dat aan deze assumpties is voldaan.
+* **Normaliteit & invloedrijke observaties:** De *Q-Q plot* volgt het grootste deel van de stippellijn netjes met enkel aan de uiteinden enkele extremere uitschieters (observaties 12, 15 en 87). In *Residuals vs Leverage* blijven alle observaties binnen de Cook's distance-grenzen (enkele batchcombinaties met slechts 1 deelnemer hebben leverage 1 en worden automatisch overgeslagen in de leverage-plot).
+* **Multicollineariteit:** Alle $\text{GVIF}^{1/(2 \cdot Df)}$-waarden liggen tussen $1.03$ en $1.10$ ($< \sqrt{5}$), dus er is geen problematische multicollineariteit.
+
+
+3. Visualisaties
+
+Figuur 1: Boxplot (CMV status vs delta_CXCL13, ongecorrigeerd)
+Toont de ruwe verdeling (mediaan, spreiding en individuele personen) van de verandering in `CXCL13` tussen Day 0 en Day 7 per CMV-groep vóór correctie voor confounders.
+
+```{r}
+ggplot(cxcl13_two_timepoints, aes(x = cmv_status, y = delta_CXCL13, fill = cmv_status)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  geom_boxplot(alpha = 0.7, outlier.shape = 21) +
+  geom_jitter(width = 0.15, alpha = 0.5, size = 1.5) +
+  labs(
+    title = "Change in CXCL13 (Day 7 - Day 0) by CMV Status (Unadjusted)",
+    x = "CMV Status",
+    y = expression(Delta ~ "CXCL13 NPX (Day 7 - Day 0)")
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+* **Interpretatie Figuur 1:** Zonder correctie voor confounders liggen de mediane veranderingen in `CXCL13` tussen Day 0 en Day 7 voor zowel CMV-negatieve als CMV-positieve deelnemers vrijwel exact op $0$ NPX (respectievelijk rond $0.00$ en $-0.01$), met vergelijkbare interkwartielafstanden en enkele uitschieters in beide richtingen.
+
+
+Figuur 2: Adjusted effect plot (geschatte marginale gemiddelden)
+Toont het geschatte marginale gemiddelde van `delta_CXCL13` met 95%-betrouwbaarheidsintervallen per CMV-groep na correctie voor leeftijdsgroep, geslacht en batches.
+
+```{r}
+emm_cmv <- emmeans(model_cxcl13, ~ cmv_status)
+emm_df  <- as.data.frame(emm_cmv)
+emm_cmv
+
+ggplot(emm_df, aes(x = cmv_status, y = emmean, color = cmv_status)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  geom_point(size = 4) +
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL), width = 0.15, linewidth = 1) +
+  labs(
+    title = "Adjusted Effect of CMV Status on CXCL13 Change (Day 7 - Day 0)",
+    subtitle = "Estimated marginal means ± 95% CI (adjusted for age group, sex and batches)",
+    x = "CMV Status",
+    y = expression("Adjusted " ~ Delta ~ "CXCL13 NPX")
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+* **Interpretatie Figuur 2:** Na correctie voor leeftijdsgroep, geslacht en batch bedraagt het geschatte marginale gemiddelde van $\Delta\text{CXCL13}$ $-0.150$ NPX (95% BI $[-0.459, 0.159]$) voor CMV-negatieve deelnemers en $-0.080$ NPX (95% BI $[-0.438, 0.279]$) voor CMV-positieve deelnemers. Beide 95%-betrouwbaarheidsintervallen overlappen grotendeels en omvatten $0$, wat het ontbreken van een significant verschil visueel bevestigt.
+
+
+4. Rapporteren
+
+```{r}
+# Beta-coëfficiënten, standaardfouten, t-waarden en p-waarden
+summary(model_cxcl13)$coefficients
+
+# 95% betrouwbaarheidsintervallen (CI)
+confint(model_cxcl13)
+
+# Verklaarde variantie (R-squared en Adjusted R-squared)
+summary(model_cxcl13)$r.squared
+summary(model_cxcl13)$adj.r.squared
+```
+
+* **Hoofdresultaat:** Na correctie voor leeftijdsgroep, geslacht en Olink-batch is CMV-status niet significant geassocieerd met de verandering in `CXCL13` tussen Day 0 en Day 7 ($\beta = 0.070$, 95% BI $[-0.207, 0.348]$, $t = 0.503$, $p = 0.616$).
+* **Modelkwaliteit:** Door per individu het verschil tussen twee vaste tijdstippen te analyseren ($n = 92$), is volledig voldaan aan de onafhankelijkheidsassumptie van meervoudige lineaire regressie (geen pseudoreplicatie). Het model verklaart 10,68% van de variatie in $\Delta\text{CXCL13}$ ($R^2 = 0.1068$, Adjusted $R^2 = -0.0035$).
+* **Conclusie hypothese:** De nulhypothese ($H_0$) wordt **niet verworpen**; er is geen bewijs dat CMV-serostatus de verandering in plasma-`CXCL13`-waarden tussen Day 0 en Day 7 beïnvloedt.
+* **Beperking:** Door de analyse te beperken tot 1 waarneming per individu ($n = 92$) blijft de statistische power beperkt om zeer subtiele effecten te detecteren, en bevatten enkele zeldzame batch-combinaties slechts één deelnemer.
