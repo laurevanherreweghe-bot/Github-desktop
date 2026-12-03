@@ -72,6 +72,7 @@ table(cxcl13_two_timepoints$cmv_status, cxcl13_two_timepoints$subject.ageGroup)
 table(cxcl13_two_timepoints$batch_pair)
 summary(cxcl13_two_timepoints$delta_CXCL13)
 ```
+--> De telling per bezoekmoment bevestigt dat *Flu Year 1 Day 0* en *Flu Year 1 Day 7* de hoogste en volledig overlappende steekproefomvang hebben ($n = 92$ unieke deelnemers: 50 CMV-negatief en 42 CMV-positief, evenwichtig verdeeld over beide leeftijdsgroepen). Door de Olink-batches van beide tijdstippen te combineren tot de factor `batch_pair` worden alle batchcombinaties meegenomen zonder collineariteit tussen aparte batchkolommen.
 
 
 2. Model en assumptiechecks
