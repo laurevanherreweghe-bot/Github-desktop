@@ -1,0 +1,266 @@
+---
+title: "Project Olink - PART 2"
+output: html_document
+date: "2026-11-24"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+```{r}
+library(tidyverse)
+```
+
+# PART 3: multiple testing study
+
+**Onderzoeksvraag:**  
+Which plasma proteins differ in expression between older and younger healthy adults, after adjustment for sex, CMV status and Olink batch?
+
+**Contrast van interesse:** Older Adult vs. Young Adult (referentie = Young Adult).
+
+**Model per eiwit (zelfde model voor alle eiwitten):**
+
+$$\text{NPX}_{i} = \beta_0 + \beta_1\,\text{Older}_i + \beta_2\,\text{Male}_i + \beta_3\,\text{CMV}^+_i + \sum_k \gamma_k\,\text{Batch}_{ik} + \varepsilon_i$$
+
+* **H0 (per eiwit):** $\beta_1 = 0$ (geen verschil tussen leeftijdsgroepen na correctie).
+* **H1 (per eiwit):** $\beta_1 \neq 0$.
+* Toetsing met een tweezijdige t-toets: $t = \hat\beta_1 / SE(\hat\beta_1)$.
+* $\beta_1$ is een verschil in $\log_2$ NPX, dus de fold change (ouder t.o.v. jong) is $2^{\beta_1}$.
+
+**Keuzes en verantwoording:**
+
+* **Eén staal per persoon (baseline = Flu Year 1 Day 0).** De 867 stalen komen van 96 personen. Een lineair model op alle stalen schendt de onafhankelijkheidsassumptie (pseudoreplicatie) en geeft te kleine p-waarden. Door enkel de baseline te gebruiken zijn de observaties onafhankelijk, en dit is ook de opzet van het originele artikel (Gong et al., 2025). Een mixed model op alle stalen voeren we uit als gevoeligheidsanalyse (stap 6).
+* **Ongecorrigeerde NPX + batch als covariaat.** Batch en leeftijdsgroep zijn deels verstrengeld (batch 20201752 bevat veel meer jonge dan oudere stalen). Batch opnemen in het model is daarom eerlijker dan vooraf gecorrigeerde data gebruiken, omdat de onzekerheid van de batchschatting dan mee in de p-waarden zit.
+* **Filtering vóór het testen (label-onafhankelijk).** We gebruiken de 1322 eiwitten uit Part 1 (≤ 50% onder LOD, berekend over alle stalen samen, zonder leeftijdsgroep). Het filter hangt dus niet af van de groepslabels.
+* **Correctie voor multiple testing:** Benjamini-Hochberg (controle van de false discovery rate, FDR = 5%). Bonferroni (controle van de family-wise error rate) rapporteren we ter vergelijking.
+
+1. Analyse-dataset maken (baseline, 1 staal per persoon)
+
+```{r}
+# Eiwitten die getest worden = de 1322 eiwitten die Part 1 overleefden
+proteins_test <- protein_annotation_final$protein
+length(proteins_test)
+
+# Baseline-stalen selecteren en factoren met expliciete referentiecategorie maken
+part3_data <- final_data_uncorrected %>%
+  filter(sample.visitName == "Flu Year 1 Day 0") %>%
+  mutate(
+    subject.ageGroup      = factor(subject.ageGroup, levels = c("Young Adult", "Older Adult")),
+    subject.biologicalSex = factor(subject.biologicalSex, levels = c("Female", "Male")),
+    cmv_status            = factor(cmv_status, levels = c("Negative", "Positive")),
+    olink_batch_id        = factor(olink_batch_id)
+  )
+
+# Controles: 1 staal per persoon en groepsgroottes
+nrow(part3_data)
+n_distinct(part3_data$subject.subjectGuid)
+table(part3_data$subject.ageGroup)
+table(part3_data$subject.ageGroup, part3_data$cmv_status)
+table(part3_data$olink_batch_id, part3_data$subject.ageGroup)
+```
+--> 92 stalen van 92 verschillende personen (45 Older, 47 Young). Batch is niet in balans met leeftijdsgroep, wat bevestigt dat batch als covariaat in het model moet.
+
+2. Per eiwit hetzelfde lineaire model fitten
+
+We fitten voor elk eiwit apart het model en halen telkens de coëfficiënt van `subject.ageGroupOlder Adult` eruit (schatting, standaardfout, 95% BI, p-waarde). Rijen met een ontbrekende NPX-waarde vallen per eiwit weg (geen imputatie).
+
+```{r}
+fit_age <- function(protein) {
+  d <- part3_data %>%
+    select(subject.ageGroup, subject.biologicalSex, cmv_status, olink_batch_id) %>%
+    mutate(y = part3_data[[protein]])          # werkt ook voor namen als HLA-DRA
+
+  fit <- lm(y ~ subject.ageGroup + subject.biologicalSex + cmv_status + olink_batch_id, data = d)
+  co  <- summary(fit)$coefficients["subject.ageGroupOlder Adult", ]
+  ci  <- confint(fit)["subject.ageGroupOlder Adult", ]
+
+  tibble(
+    protein = protein,
+    beta    = co[["Estimate"]],
+    se      = co[["Std. Error"]],
+    ci_low  = ci[[1]],
+    ci_high = ci[[2]],
+    t_value = co[["t value"]],
+    p_value = co[["Pr(>|t|)"]],
+    n       = nobs(fit)
+  )
+}
+
+results_age <- map_dfr(proteins_test, fit_age)
+
+nrow(results_age)   # aantal uitgevoerde tests
+```
+
+3. Correctie voor multiple testing
+
+Benjamini-Hochberg: sorteer de $m$ p-waarden $p_{(1)} \le \dots \le p_{(m)}$; de aangepaste p-waarde is $q_{(i)} = \min_{j \ge i} \left( \frac{m \cdot p_{(j)}}{j} \right)$. Een eiwit is significant als $q < 0.05$. Bonferroni: $p_{adj} = \min(1, m \cdot p)$.
+
+```{r}
+results_age <- results_age %>%
+  mutate(
+    fdr          = p.adjust(p_value, method = "BH"),
+    bonferroni   = p.adjust(p_value, method = "bonferroni"),
+    fold_change  = 2^beta,
+    direction    = case_when(
+      fdr < 0.05 & beta > 0 ~ "Higher in older adults",
+      fdr < 0.05 & beta < 0 ~ "Lower in older adults",
+      TRUE                  ~ "Not significant"
+    )
+  ) %>%
+  arrange(p_value)
+
+# Samenvatting
+tibble(
+  n_tested            = nrow(results_age),
+  raw_p_below_0.05    = sum(results_age$p_value < 0.05),
+  expected_by_chance  = round(0.05 * nrow(results_age)),
+  fdr_below_0.05      = sum(results_age$fdr < 0.05),
+  higher_in_older     = sum(results_age$direction == "Higher in older adults"),
+  lower_in_older      = sum(results_age$direction == "Lower in older adults"),
+  bonferroni_below_0.05 = sum(results_age$bonferroni < 0.05)
+)
+
+# Top 20 eiwitten
+results_age %>%
+  slice_head(n = 20) %>%
+  mutate(across(c(beta, ci_low, ci_high, fold_change), ~ round(.x, 3)),
+         across(c(p_value, fdr), ~ signif(.x, 3))) %>%
+  select(protein, beta, ci_low, ci_high, fold_change, p_value, fdr)
+
+# CXCL13 (eiwit uit Part 2)
+results_age %>% filter(protein == "CXCL13")
+
+# Volledige resultatentabel bewaren
+write_csv(results_age, "part3_results_age_baseline.csv")
+```
+
+4. Visualisaties
+
+Figuur 3: volcano plot (alle 1322 geteste eiwitten). De x-as toont het effect ($\beta_1$, verschil in $\log_2$ NPX), de y-as $-\log_{10}(p)$. De stippellijn ligt op de grootste ruwe p-waarde die nog FDR < 0.05 haalt.
+
+```{r}
+fdr_line <- max(results_age$p_value[results_age$fdr < 0.05])
+
+ggplot(results_age, aes(x = beta, y = -log10(p_value), colour = direction)) +
+  geom_point(size = 1.4, alpha = 0.8) +
+  geom_hline(yintercept = -log10(fdr_line), linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dotted") +
+  geom_text(data = slice_head(results_age, n = 12), aes(label = protein),
+            vjust = -0.6, size = 3, show.legend = FALSE, check_overlap = TRUE) +
+  scale_colour_manual(values = c("Higher in older adults" = "#B5651D",
+                                 "Lower in older adults"  = "#2A9D8F",
+                                 "Not significant"        = "grey70")) +
+  labs(
+    title = "Age-associated plasma proteins (older vs young adults)",
+    subtitle = "Baseline samples (n = 92); adjusted for sex, CMV status and batch; dashed line = FDR 0.05",
+    x = expression(beta ~ "(difference in log"[2] ~ "NPX, older - young)"),
+    y = expression(-log[10](p)),
+    colour = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Figuur 4: forest plot van de 20 meest significante eiwitten (schatting ± 95% BI).
+
+```{r}
+results_age %>%
+  slice_head(n = 20) %>%
+  mutate(protein = fct_reorder(protein, beta)) %>%
+  ggplot(aes(x = beta, y = protein, colour = direction)) +
+  geom_vline(xintercept = 0, linetype = "dotted") +
+  geom_errorbar(aes(xmin = ci_low, xmax = ci_high), width = 0.25) +
+  geom_point(size = 2) +
+  scale_colour_manual(values = c("Higher in older adults" = "#B5651D",
+                                 "Lower in older adults"  = "#2A9D8F")) +
+  labs(
+    title = "Top 20 age-associated proteins",
+    x = expression(beta ~ "(log"[2] ~ "NPX, older - young) with 95% CI"),
+    y = NULL, colour = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+5. Modelassumpties (steekproef)
+
+Met 1322 modellen is het niet zinvol elk model apart te bekijken. We controleren de diagnostische plots voor het sterkste eiwit (CXCL17) en het eiwit uit Part 2 (CXCL13).
+
+```{r}
+par(mfrow = c(2, 4))
+for (p in c("CXCL17", "CXCL13")) {
+  d <- part3_data %>% mutate(y = .data[[p]])
+  plot(lm(y ~ subject.ageGroup + subject.biologicalSex + cmv_status + olink_batch_id, data = d),
+       which = 1:4, sub.caption = p)
+}
+par(mfrow = c(1, 1))
+```
+
+6. Gevoeligheidsanalyses
+
+(a) Model van het originele artikel (zonder batch): NPX ~ ageGroup + CMV + sex.  
+(b) Alle 867 stalen met een linear mixed model met random intercept per persoon (houdt rekening met de herhaalde metingen). Deze stap duurt ongeveer 1 à 2 minuten en vraagt het pakket `lmerTest`.
+
+```{r}
+# (a) zonder batch
+p_nobatch <- map_dbl(proteins_test, function(protein) {
+  d <- part3_data %>% mutate(y = .data[[protein]])
+  summary(lm(y ~ subject.ageGroup + subject.biologicalSex + cmv_status, data = d))$coefficients["subject.ageGroupOlder Adult", "Pr(>|t|)"]
+})
+sum(p.adjust(p_nobatch, method = "BH") < 0.05)
+```
+
+```{r}
+# (b) mixed model op alle stalen
+library(lmerTest)
+
+mixed_data <- final_data_uncorrected %>%
+  mutate(
+    subject.ageGroup      = factor(subject.ageGroup, levels = c("Young Adult", "Older Adult")),
+    subject.biologicalSex = factor(subject.biologicalSex, levels = c("Female", "Male")),
+    cmv_status            = factor(cmv_status, levels = c("Negative", "Positive")),
+    olink_batch_id        = factor(olink_batch_id),
+    subject.subjectGuid   = factor(subject.subjectGuid)
+  )
+
+p_mixed <- map_dbl(proteins_test, function(protein) {
+  d <- mixed_data %>% mutate(y = .data[[protein]])
+  fit <- suppressMessages(lmer(y ~ subject.ageGroup + subject.biologicalSex + cmv_status +
+                                 olink_batch_id + (1 | subject.subjectGuid), data = d))
+  summary(fit)$coefficients["subject.ageGroupOlder Adult", "Pr(>|t|)"]
+})
+fdr_mixed <- p.adjust(p_mixed, method = "BH")
+
+sig_baseline <- results_age$protein[results_age$fdr < 0.05]
+sig_mixed    <- proteins_test[fdr_mixed < 0.05]
+c(mixed_significant = length(sig_mixed),
+  overlap_with_baseline = length(intersect(sig_baseline, sig_mixed)),
+  baseline_significant = length(sig_baseline))
+```
+
+7. Resultaten en interpretatie
+
+**Aantal tests:** 1322 eiwitten getest (1481 → 1472 na samenvoegen van de 9 hernoemde paren → 1322 na verwijderen van 150 eiwitten met > 50% onder LOD).
+
+**Zonder correctie** hebben 414 eiwitten p < 0.05. Als geen enkel eiwit echt zou verschillen, verwacht je er door toeval al ongeveer $0.05 \times 1322 \approx 66$. Correctie voor multiple testing is dus noodzakelijk.
+
+**Na Benjamini-Hochberg-correctie** verschillen 243 eiwitten significant tussen de leeftijdsgroepen (FDR < 0.05): 225 hoger en 18 lager bij oudere volwassenen. Met de strengere Bonferroni-correctie blijven er 60 over.
+
+**Sterkste resultaten:** CXCL17 ($\beta = 1.26$, 95% BI [1.09; 1.44], FDR $= 2.5 \times 10^{-21}$; ongeveer $2^{1.26} \approx 2.4$ keer hoger bij ouderen), gevolgd door LTBP2, EDA2R, WNT9A, SCARF2, CGA en GDF15. De sterkst verlaagde eiwitten bij ouderen zijn CTSV ($\beta = -0.66$) en RET ($\beta = -0.63$). CXCL17, WNT9A en GDF15 zijn ook de leeftijdsmerkers die Gong et al. (2025) rapporteren.
+
+**CXCL13** (Part 2) is niet geassocieerd met leeftijdsgroep ($\beta = -0.26$, $p = 0.13$, FDR $= 0.30$).
+
+**Gevoeligheidsanalyses:** zonder batch als covariaat worden 355 eiwitten significant. Batch heeft dus een grote invloed en moet in het model. Met het mixed model op alle 867 stalen zijn 412 eiwitten significant, waarvan 236 van de 243 baseline-hits terugkomen. De resultaten zijn dus robuust.
+
+**Correcte interpretatie:**
+
+* Bij een FDR van 5% verwachten we dat gemiddeld ongeveer 5% van de 243 significante eiwitten (≈ 12) vals-positief is. FDR zegt niets over welke eiwitten dat zijn.
+* Het gaat om associaties tussen leeftijdsgroep en eiwitniveau, geen oorzakelijk verband (observationele studie).
+* Een niet-significant eiwit bewijst niet dat er geen leeftijdseffect is, enkel dat er onvoldoende bewijs is met n = 92.
+* Het artikel rapporteert 69 leeftijdsgeassocieerde eiwitten (65 hoger, 4 lager). Wij vinden er meer met BH, maar ons Bonferroni-resultaat (60, waarvan 4 lager) ligt dicht bij hun aantal. Het verschil kan komen door een andere correctiemethode of andere preprocessing; uit het artikel kunnen we dit niet met zekerheid afleiden.
+
+**Tekst voor het rapport (Results):**  
+Of 1,322 proteins tested, 243 differed significantly between older and younger adults at baseline (Benjamini–Hochberg FDR < 0.05), of which 225 were higher and 18 lower in older adults; 60 remained significant after Bonferroni correction. The strongest association was observed for CXCL17 (β = 1.26 log2 NPX, 95% CI 1.09–1.44, FDR = 2.5×10⁻²¹), followed by LTBP2, EDA2R, WNT9A and GDF15, in line with Gong et al. (2025). Results were robust to a linear mixed model including all longitudinal samples (236 of 243 proteins overlapping). CXCL13 was not associated with age group (FDR = 0.30).
