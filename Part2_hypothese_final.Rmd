@@ -30,6 +30,11 @@ We gebruiken de ongecorrigeerde dataset (`final_data_uncorrected`) zodat we de O
 library(car)       # Voor VIF (multicollineariteit)
 library(emmeans)   # Voor adjusted effect plot
 
+# Controle: aantal beschikbare CXCL13-metingen per bezoekmoment
+final_data_uncorrected %>%
+  filter(!is.na(CXCL13)) %>%
+  count(sample.visitName, sort = TRUE)
+
 # Filter op de 2 gekozen tijdstippen (Flu Year 1 Day 0 en Day 7) en bereken delta_CXCL13 per persoon
 cxcl13_two_timepoints <- final_data_uncorrected %>%
   filter(sample.visitName %in% c("Flu Year 1 Day 0", "Flu Year 1 Day 7")) %>%
